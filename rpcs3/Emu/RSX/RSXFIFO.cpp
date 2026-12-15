@@ -15,6 +15,10 @@
 #include "util/asm.hpp"
 
 #include <thread>
+#ifdef __ANDROID__
+#include <cstdlib>
+#include <sys/prctl.h>
+#endif
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
@@ -1344,6 +1348,30 @@ namespace rsx
 					if (s_fifo_idle_spins >= 8 && get_system_time() - performance_counters.FIFO_idle_timestamp >= default_wfe_window_us)
 					{
 						std::this_thread::sleep_for(block_sleep);
+						return;
+					}
+
+#elif defined(__ANDROID__)
+					// A thread parked in WFE is still running as far as the scheduler knows. In God of War:
+					// Ascension on a Snapdragon 8 Gen 2 the RSX held a core all the time and spent about half
+					// of it here, while the six SPU threads waited for a core 18% of the time and the main
+					// PPU 35%. So a wait that outlasts a short window gives the core back, in short sleeps.
+					// ARMSX3_FIFO_SLEEP_US sets their length, and 0 goes back to parking only.
+					static const u32 s_sleep_us = []() -> u32
+					{
+						const char* env = std::getenv("ARMSX3_FIFO_SLEEP_US");
+						return env ? std::min<u32>(static_cast<u32>(std::strtoul(env, nullptr, 10)), 1000) : 50;
+					}();
+
+					constexpr u64 wfe_window_us = 30;
+
+					if (s_sleep_us && s_fifo_idle_spins >= 8 && get_system_time() - performance_counters.FIFO_idle_timestamp >= wfe_window_us)
+					{
+						// The default timer slack (50us) would double the sleep
+						static thread_local const int s_slack = ::prctl(PR_SET_TIMERSLACK, 5000ul, 0, 0, 0);
+						static_cast<void>(s_slack);
+
+						std::this_thread::sleep_for(std::chrono::microseconds{s_sleep_us});
 						return;
 					}
 

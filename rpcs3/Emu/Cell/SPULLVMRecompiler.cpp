@@ -123,6 +123,118 @@ void spu_llvm_set_compile_context(spu_llvm_compile_context* context) noexcept
 #define ARMSX3_SPU_ARM64_BYTE_GATHER 0
 #endif
 
+// Cheaper vector code for out-of-order ARM cores (see spu_arm64_lane_cleanup). On unless
+// ARMSX3_SPU_LANES=0; the SPU object cache key folds the off state (SPUCommonRecompiler.cpp).
+#ifdef ARCH_ARM64
+static void spu_arm64_lane_cleanup(llvm::Function& f)
+{
+	static const bool s_enabled = []
+	{
+		const char* env = std::getenv("ARMSX3_SPU_LANES");
+		return !(env && *env == '0');
+	}();
+
+	if (!s_enabled)
+	{
+		return;
+	}
+
+	for (auto& bb : f)
+	{
+		llvm::SmallVector<llvm::InsertElementInst*, 16> inserts;
+		llvm::SmallVector<llvm::ShuffleVectorInst*, 16> reversals;
+
+		for (auto& inst : bb)
+		{
+			if (auto ins = llvm::dyn_cast<llvm::InsertElementInst>(&inst))
+			{
+				const auto type = llvm::dyn_cast<llvm::FixedVectorType>(ins->getType());
+
+				if (type && !llvm::isa<llvm::ConstantInt>(ins->getOperand(2)) && type->getPrimitiveSizeInBits() == 128 &&
+					(type->getElementType()->isIntegerTy() || type->getElementType()->isFloatingPointTy()))
+				{
+					inserts.push_back(ins);
+				}
+			}
+			else if (auto shuf = llvm::dyn_cast<llvm::ShuffleVectorInst>(&inst))
+			{
+				const auto type = llvm::dyn_cast<llvm::FixedVectorType>(shuf->getType());
+
+				if (type && type == shuf->getOperand(0)->getType() && type->getNumElements() == 16 && type->getElementType()->isIntegerTy(8))
+				{
+					const auto mask = shuf->getShuffleMask();
+					bool reversed = true;
+
+					for (int i = 0; i < 16 && reversed; i++)
+					{
+						reversed = mask[i] == 15 - i;
+					}
+
+					if (reversed)
+					{
+						reversals.push_back(shuf);
+					}
+				}
+			}
+		}
+
+		// An insert at a lane only known at run time is lowered through the stack: the vector is
+		// stored, one lane is overwritten, and the vector is read back. That read covers two stores
+		// of different sizes, so it cannot be forwarded and waits for both to reach the cache. SPU
+		// code does this on every scalar store (cwx and the like followed by shufb). A compare
+		// against the lane numbers and a select stay in registers. An index out of range leaves the
+		// vector as it was, where insertelement would give poison.
+		for (auto ins : inserts)
+		{
+			llvm::IRBuilder<> ir(ins);
+
+			const auto type = llvm::cast<llvm::FixedVectorType>(ins->getType());
+			const u32 count = type->getNumElements();
+			const auto lane_type = ir.getIntNTy(128 / count);
+
+			llvm::SmallVector<llvm::Constant*, 16> lanes;
+
+			for (u32 i = 0; i < count; i++)
+			{
+				lanes.push_back(llvm::ConstantInt::get(lane_type, i));
+			}
+
+			const auto index = ir.CreateVectorSplat(count, ir.CreateZExtOrTrunc(ins->getOperand(2), lane_type));
+			const auto where = ir.CreateICmpEQ(index, llvm::ConstantVector::get(lanes));
+			const auto value = ir.CreateVectorSplat(count, ins->getOperand(1));
+			const auto result = ir.CreateSelect(where, value, ins->getOperand(0));
+
+			ins->replaceAllUsesWith(result);
+			ins->eraseFromParent();
+		}
+
+		// Reversing all 16 bytes (every guest load and store) is lowered to rev64 and ext. InstCombine
+		// turns the tbl that byteswap() asks for back into a shuffle, so it is put back here, after the
+		// last IR pass, in the blocks with enough reversals to pay for loading the table.
+		if (reversals.size() >= 3)
+		{
+			for (auto shuf : reversals)
+			{
+				llvm::IRBuilder<> ir(shuf);
+				llvm::SmallVector<llvm::Constant*, 16> table;
+
+				for (u32 i = 0; i < 16; i++)
+				{
+					table.push_back(ir.getInt8(static_cast<u8>(15 - i)));
+				}
+
+				const auto type = shuf->getType();
+				const auto func = f.getParent()->getOrInsertFunction("llvm.aarch64.neon.tbl1.v16i8", llvm::FunctionType::get(type, {type, type}, false));
+				const auto result = ir.CreateCall(func, {shuf->getOperand(0), llvm::ConstantVector::get(table)});
+
+				shuf->replaceAllUsesWith(result);
+				shuf->eraseFromParent();
+			}
+		}
+	}
+}
+#endif
+
 // Defined in SPUCommonRecompiler.cpp; ranges forced to the interpreter.
 #include "Emu/Cell/SPUDisAsm.h"
 
@@ -4636,6 +4748,9 @@ public:
 		{
 			const auto f = func.second.fn ? func.second.fn : func.second.chunk;
 			fpm.run(*f, fam);
+#ifdef ARCH_ARM64
+			spu_arm64_lane_cleanup(*f);
+#endif
 		}
 
 		if (m_test_state->use_empty())

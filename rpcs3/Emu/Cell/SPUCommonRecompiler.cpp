@@ -2358,6 +2358,13 @@ spu_runtime::spu_runtime()
 			const u32 inline_idioms = 1;
 			fold(inline_idioms);
 		}
+
+		// spu_arm64_lane_cleanup (SPULLVMRecompiler.cpp), on by default
+		if (const char* env = std::getenv("ARMSX3_SPU_LANES"); env && *env == '0')
+		{
+			const u32 lanes_off = 0x4c414e45;
+			fold(lanes_off);
+		}
 #ifdef ARMSX3_ANDROID_SPU_CODEGEN_IDENTITY
 		spu_log.notice("SPU object cache key: codegen %s", ARMSX3_ANDROID_SPU_CODEGEN_IDENTITY);
 #else
