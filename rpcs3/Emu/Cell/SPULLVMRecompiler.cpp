@@ -123,18 +123,23 @@ void spu_llvm_set_compile_context(spu_llvm_compile_context* context) noexcept
 #define ARMSX3_SPU_ARM64_BYTE_GATHER 0
 #endif
 
-// Cheaper vector code for out-of-order ARM cores (see spu_arm64_lane_cleanup). On unless
-// ARMSX3_SPU_LANES=0; the SPU object cache key folds the off state (SPUCommonRecompiler.cpp).
+// Vector code experiments for out-of-order ARM cores (see spu_arm64_lane_cleanup). Both are off
+// by default: together they took God of War: Ascension from about 7 to 4 fps on a Snapdragon 8 Gen 2,
+// and which of the two did it is not known yet. ARMSX3_SPU_LANES=1 and ARMSX3_SPU_REVTBL=1 turn
+// them on one at a time; the SPU object cache key folds both (SPUCommonRecompiler.cpp).
 #ifdef ARCH_ARM64
 static void spu_arm64_lane_cleanup(llvm::Function& f)
 {
-	static const bool s_enabled = []
+	const auto is_on = [](const char* name)
 	{
-		const char* env = std::getenv("ARMSX3_SPU_LANES");
-		return !(env && *env == '0');
-	}();
+		const char* env = std::getenv(name);
+		return env && *env == '1';
+	};
 
-	if (!s_enabled)
+	static const bool s_lanes = is_on("ARMSX3_SPU_LANES");
+	static const bool s_revtbl = is_on("ARMSX3_SPU_REVTBL");
+
+	if (!s_lanes && !s_revtbl)
 	{
 		return;
 	}
@@ -150,7 +155,7 @@ static void spu_arm64_lane_cleanup(llvm::Function& f)
 			{
 				const auto type = llvm::dyn_cast<llvm::FixedVectorType>(ins->getType());
 
-				if (type && !llvm::isa<llvm::ConstantInt>(ins->getOperand(2)) && type->getPrimitiveSizeInBits() == 128 &&
+				if (s_lanes && type && !llvm::isa<llvm::ConstantInt>(ins->getOperand(2)) && type->getPrimitiveSizeInBits() == 128 &&
 					(type->getElementType()->isIntegerTy() || type->getElementType()->isFloatingPointTy()))
 				{
 					inserts.push_back(ins);
@@ -160,7 +165,7 @@ static void spu_arm64_lane_cleanup(llvm::Function& f)
 			{
 				const auto type = llvm::dyn_cast<llvm::FixedVectorType>(shuf->getType());
 
-				if (type && type == shuf->getOperand(0)->getType() && type->getNumElements() == 16 && type->getElementType()->isIntegerTy(8))
+				if (s_revtbl && type && type == shuf->getOperand(0)->getType() && type->getNumElements() == 16 && type->getElementType()->isIntegerTy(8))
 				{
 					const auto mask = shuf->getShuffleMask();
 					bool reversed = true;
@@ -182,8 +187,8 @@ static void spu_arm64_lane_cleanup(llvm::Function& f)
 		// stored, one lane is overwritten, and the vector is read back. That read covers two stores
 		// of different sizes, so it cannot be forwarded and waits for both to reach the cache. SPU
 		// code does this on every scalar store (cwx and the like followed by shufb). A compare
-		// against the lane numbers and a select stay in registers. An index out of range leaves the
-		// vector as it was, where insertelement would give poison.
+		// against the lane numbers and a select stay in registers. The index wraps at the lane count,
+		// as the lowering through the stack does.
 		for (auto ins : inserts)
 		{
 			llvm::IRBuilder<> ir(ins);
@@ -199,7 +204,7 @@ static void spu_arm64_lane_cleanup(llvm::Function& f)
 				lanes.push_back(llvm::ConstantInt::get(lane_type, i));
 			}
 
-			const auto index = ir.CreateVectorSplat(count, ir.CreateZExtOrTrunc(ins->getOperand(2), lane_type));
+			const auto index = ir.CreateVectorSplat(count, ir.CreateAnd(ir.CreateZExtOrTrunc(ins->getOperand(2), lane_type), count - 1));
 			const auto where = ir.CreateICmpEQ(index, llvm::ConstantVector::get(lanes));
 			const auto value = ir.CreateVectorSplat(count, ins->getOperand(1));
 			const auto result = ir.CreateSelect(where, value, ins->getOperand(0));

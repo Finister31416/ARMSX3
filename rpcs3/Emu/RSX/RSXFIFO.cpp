@@ -1356,11 +1356,11 @@ namespace rsx
 					// Ascension on a Snapdragon 8 Gen 2 the RSX held a core all the time and spent about half
 					// of it here, while the six SPU threads waited for a core 18% of the time and the main
 					// PPU 35%. So a wait that outlasts a short window gives the core back, in short sleeps.
-					// ARMSX3_FIFO_SLEEP_US sets their length, and 0 goes back to parking only.
+					// ARMSX3_FIFO_SLEEP_US sets their length; off by default, as it has not been shown to help.
 					static const u32 s_sleep_us = []() -> u32
 					{
 						const char* env = std::getenv("ARMSX3_FIFO_SLEEP_US");
-						return env ? std::min<u32>(static_cast<u32>(std::strtoul(env, nullptr, 10)), 1000) : 50;
+						return env ? std::min<u32>(static_cast<u32>(std::strtoul(env, nullptr, 10)), 1000) : 0;
 					}();
 
 					constexpr u64 wfe_window_us = 30;
