@@ -90,6 +90,10 @@ android {
     productFlavors {
         create("github") {
             dimension = "distribution"
+            // S23U build: installs beside the official com.armsx3 and never self-updates to it.
+            applicationIdSuffix = ".s23u"
+            versionNameSuffix = "-s23u"
+            buildConfigField("boolean", "IN_APP_UPDATER", "false")
         }
 
         create("play") {

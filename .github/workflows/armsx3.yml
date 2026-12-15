@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - master
+      - s23u
     paths-ignore:
       - '**/*.md'
       - 'LICENSE*'
@@ -35,8 +36,10 @@ jobs:
       CMAKE_VERSION: 3.30.5
       CCACHE_VERSION: 4.14.3
       CCACHE_SHA256: e4583fd653b794a480b9915358679a75cdd7a7010dd865eaf4cbdc61e665a3f0
-      ANDROID_API: 33
-      ARM_MARCH: armv8.2-a+dotprod+fp16
+      ANDROID_API: 35
+      # S23 Ultra (Snapdragon 8 Gen 2: Cortex-X3/A715/A710/A510). /proc/cpuinfo lists i8mm, bf16,
+      # fhm, sha3/sm4 and no SVE, so ARMv8.6 without SVE is the exact floor of that phone.
+      ARM_MARCH: armv8.6-a+fp16+fp16fml+dotprod+i8mm+bf16+crypto+sha3+sm4
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 3G
       CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime,time_macros
@@ -105,7 +108,7 @@ jobs:
           git -C $dir submodule update -q --init --depth 1
 
       - name: Configure the core
-        run: bash android/stamp-git-version.sh && bash android/configure.sh -DARMSX3_ARM_MARCH=$ARM_MARCH
+        run: bash android/stamp-git-version.sh && bash android/configure.sh -DARMSX3_ARM_MARCH=$ARM_MARCH -DARMSX3_ARM_MTUNE=cortex-x3
 
       # A cold build can outlast the job. Stopping the compile early still saves the compile cache,
       # so the next run carries on from there.
@@ -150,6 +153,7 @@ jobs:
           if-no-files-found: error
 
   ios-deps:
+    if: false  # S23U build: Android only
     name: iOS dependencies
     runs-on: xcode-27
     timeout-minutes: 360
@@ -171,6 +175,7 @@ jobs:
           build: 'true'
 
   ios:
+    if: false  # S23U build: Android only
     name: iOS
     needs: ios-deps
     runs-on: xcode-27
