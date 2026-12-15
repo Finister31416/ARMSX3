@@ -143,7 +143,14 @@ jobs:
         env:
           CFLAGS: -w
           CXXFLAGS: -w
-        run: ./gradlew :app:assembleGithubRelease -Parmsx3.minSdk=$ANDROID_API -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" --stacktrace
+        # The Gradle plugin portal fails to answer now and then, which fails the build in seconds
+        run: |
+          for i in 1 2 3 4 5; do
+            [ "$i" -gt 1 ] && extra=--refresh-dependencies && sleep $((i * 20))
+            ./gradlew :app:assembleGithubRelease -Parmsx3.minSdk=$ANDROID_API -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" --stacktrace $extra && exit 0
+            echo "Attempt $i failed"
+          done
+          exit 1
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
